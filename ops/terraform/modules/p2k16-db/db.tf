@@ -41,6 +41,17 @@ resource "postgresql_role" "ldap" {
 resource "random_uuid" "ldap_password" {
 }
 
+# User: p2k16-wiki. Can only call wiki_account(), see the p2k16 migrations.
+
+resource "postgresql_role" "wiki" {
+  name     = "p2k16-wiki"
+  login    = true
+  password = random_uuid.wiki_password.result
+}
+
+resource "random_uuid" "wiki_password" {
+}
+
 # User: stripestats
 
 resource "postgresql_role" "stripestats" {
