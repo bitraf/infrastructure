@@ -22,6 +22,9 @@
       mediawiki__wgDBname: "{{ mediawiki.db.name }}"
       mediawiki__wgDBuser: "{{ mediawiki.db.user }}"
       mediawiki__wgDBpassword: "{{ mediawiki.db.password }}"
+      mediawiki__p2k16_db_host: "{{ host_database['p2k16-production'].interfaces.lan.ipv4.address }}"
+      # db_wiki_password from the p2k16-production-db terraform output
+      mediawiki__p2k16_db_password: "{{ p2k16_wiki_db_password }}"
 
   tasks:
     - name: Install skins from git
