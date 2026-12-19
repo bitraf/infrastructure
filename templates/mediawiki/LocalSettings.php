@@ -151,7 +151,19 @@ require_once "$IP/extensions/Arrays/Arrays.php";
 # Add more configuration options below.
 
 require_once "$IP/extensions/p2k12-auth.php";
-$wgAuth = new p2k12Auth();
+
+# p2k16 checks the usernames and passwords
+$p2k16LoginUrl = "https://p2k16.bitraf.no/service/authz/log-in";
+
+# Replaces all the default providers, so that p2k16 is the only way to log in.
+$wgAuthManagerAutoConfig['primaryauth'] = [
+	P2k12PrimaryAuthenticationProvider::class => [
+		'class' => P2k12PrimaryAuthenticationProvider::class,
+		'services' => [ 'HttpRequestFactory', 'UserOptionsManager' ],
+		'args' => [ $p2k16LoginUrl ],
+		'sort' => 0,
+	],
+];
 
 $wgGroupPermissions['*']['createaccount'] = false;
 $wgGroupPermissions['*']['edit'] = false;

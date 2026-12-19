@@ -1,88 +1,161 @@
 <?php
 
-require_once dirname( __FILE__ ) . '/../includes/AuthPlugin.php';
+use MediaWiki\Auth\AbstractPrimaryAuthenticationProvider;
+use MediaWiki\Auth\AuthenticationRequest;
+use MediaWiki\Auth\AuthenticationResponse;
+use MediaWiki\Auth\AuthManager;
+use MediaWiki\Auth\PasswordAuthenticationRequest;
+use MediaWiki\Auth\TemporaryPasswordAuthenticationRequest;
+use MediaWiki\Parser\Sanitizer;
+use MediaWiki\User\UserRigorOptions;
 
-class p2k12Auth extends AuthPlugin
-{
-  public $data;
+/**
+ * Logs users in with their p2k16 username and password.
+ *
+ * p2k16 checks the password. Wiki accounts are created on first login.
+ * Passwords can only be changed in p2k16.
+ *
+ * Enabled through $wgAuthManagerAutoConfig in LocalSettings.php.
+ */
+class P2k12PrimaryAuthenticationProvider extends AbstractPrimaryAuthenticationProvider {
+    private $http;
+    private $useroptions;
+    private $loginurl;
 
-  function allowPasswordChange() {
-    return false;
-  }
+    /** The p2k16 account that just logged in, used if its wiki account has to be created */
+    private $account = null;
 
-  function loadData() {
-    if (isset($this->data))
-      return true;
-
-    $tmp = @file_get_contents('https://p2k16.bitraf.no/passwd.php');
-
-    if ($tmp === false)
-    {
-      /* XXX: Report error */
-
-      return false;
+    public function __construct($http, $useroptions, $loginurl) {
+        $this->http = $http;
+        $this->useroptions = $useroptions;
+        $this->loginurl = $loginurl;
     }
 
-    $tmp = explode("\n", $tmp);
+    public function getAuthenticationRequests($action, array $options) {
+        // Only show the username and password fields when logging in.
+        if($action == AuthManager::ACTION_LOGIN) {
+            return array(new PasswordAuthenticationRequest());
+        }
 
-    $this->data = array();
-
-    foreach ($tmp as $line)
-    {
-      $line = explode(":", $line);
-      $this->data[strtolower($line[0])] = $line;
+        return array();
     }
 
-    return true;
-  }
+    public function beginPrimaryAuthentication(array $reqs) {
+        // Get the username and password from the login form.
+        $form = AuthenticationRequest::getRequestByClass($reqs, PasswordAuthenticationRequest::class);
 
-  function userExists($username) {
-    if (!$this->loadData())
-      return false;
+        if(!$form || $form->username === null || $form->password === null) {
+            return AuthenticationResponse::newAbstain();
+        }
 
-    return array_key_exists(strtolower($username), $this->data);
-  }
+        // Get the username the way MediaWiki writes it.
+        $wikiusername = $this->userNameUtils->getCanonical($form->username, UserRigorOptions::RIGOR_USABLE);
 
-  function authenticate($username, $password) {
-    $username = strtolower($username);
+        if($wikiusername === false) {
+            return AuthenticationResponse::newAbstain();
+        }
 
-    if (!$this->loadData())
-      return false;
+        // MediaWiki turns underscores into spaces. p2k16 allows underscores, but not spaces.
+        $p2k16username = str_replace(" ", "_", $wikiusername);
 
-    if (!array_key_exists($username, $this->data))
-      return false;
+        // Build the request.
+        $data = array(
+            "username" => $p2k16username,
+            "password" => $form->password
+        );
 
-    $pwent = $this->data[$username];
-    $provided_hash = crypt($password, $pwent[1]);
+        $json = json_encode($data);
 
-    return ($provided_hash === $pwent[1]);
-  }
+        $options = array(
+            "method" => "POST",
+            "postData" => $json,
+            "timeout" => 10
+        );
 
-  function autoCreate() {
-    return true;
-  }
+        // Ask p2k16 if the password is correct.
+        $request = $this->http->create($this->loginurl, $options, __METHOD__);
+        $request->setHeader("Content-Type", "application/json");
+        $request->execute();
 
-  function strict() {
-    return true;
-  }
+        $status = $request->getStatus();
 
-  function initUser(&$user, $autocreate=false) {
-    $username = strtolower($username);
+        // p2k16 answers 400 when the username or password is wrong.
+        if($status == 400) {
+            return AuthenticationResponse::newFail(wfMessage("wrongpassword"));
+        }
 
-    if (!$this->loadData())
-      return false;
+        // Anything other than 200 means that something is wrong with p2k16.
+        if($status != 200) {
+            return $this->p2k16Error($status);
+        }
 
-    if (!array_key_exists($username, $this->data))
-      return false;
+        // Read the account from the answer.
+        $content = $request->getContent();
+        $answer = json_decode($content, true);
 
-    $pwent = $this->data[$username];
+        if(!isset($answer["account"])) {
+            return $this->p2k16Error($status);
+        }
 
-    $user->setRealName($pwent[4]);
-    $user->setEmail("{$username}@bitraf.no");
-    $user->mEmailAuthenticated = wfTimestampNow();
-    $user->setOption('enotifwatchlistpages', 1);
-    $user->setOption('enotifusertalkpages', 1);
-    $user->setOption('enotifminoredits', 1);
-    $user->setOption('enotifrevealaddr', 1);
-  }
+        // autoCreatedAccount() needs the name and email.
+        $this->account = $answer["account"];
+
+        return AuthenticationResponse::newPass($wikiusername);
+    }
+
+    private function p2k16Error($status) {
+        $this->logger->error("p2k16 login failed with HTTP status ".$status);
+
+        return AuthenticationResponse::newFail(wfMessage("externaldberror"));
+    }
+
+    /** Fill in the profile of a wiki account created on first login. */
+    public function autoCreatedAccount($user, $source) {
+        if(isset($this->account["name"])) {
+            $user->setRealName($this->account["name"]);
+        }
+
+        if(isset($this->account["email"])) {
+            $email = $this->account["email"];
+
+            if(Sanitizer::validateEmail($email)) {
+                $user->setEmail($email);
+                $user->setEmailAuthenticationTimestamp(wfTimestampNow());
+            }
+        }
+
+        // Turn on email notifications. AuthManager saves the user and its options after this returns.
+        $this->useroptions->setOption($user, "enotifwatchlistpages", 1);
+        $this->useroptions->setOption($user, "enotifusertalkpages", 1);
+        $this->useroptions->setOption($user, "enotifminoredits", 1);
+    }
+
+    public function testUserExists($username, $flags = 0) {
+        // p2k16 only tells when given the right password.
+        return false;
+    }
+
+    public function providerAllowsAuthenticationDataChange(AuthenticationRequest $req, $checkData = true) {
+        // Passwords, including e-mailed temporary ones, are managed in p2k16.
+        if($req instanceof PasswordAuthenticationRequest) {
+            return StatusValue::newFatal("authmanager-change-not-supported");
+        }
+
+        if($req instanceof TemporaryPasswordAuthenticationRequest) {
+            return StatusValue::newFatal("authmanager-change-not-supported");
+        }
+
+        return StatusValue::newGood("ignored");
+    }
+
+    public function providerChangeAuthenticationData(AuthenticationRequest $req) {
+    }
+
+    public function accountCreationType() {
+        return self::TYPE_NONE;
+    }
+
+    public function beginPrimaryAccountCreation($user, $creator, array $reqs) {
+        throw new BadMethodCallException("Accounts are created in p2k16");
+    }
 }
