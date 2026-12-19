@@ -152,31 +152,15 @@ require_once "$IP/extensions/Arrays/Arrays.php";
 
 require_once "$IP/extensions/p2k12-auth.php";
 
-## p2k16 database, used to check usernames and passwords when logging in.
-## The values in curly braces are filled in by Ansible, see mediawiki.yml.
-# Address of the p2k16 database server
-$p2k16DBserver = "{{ mediawiki__p2k16_db_host }}";
-# PostgreSQL's standard port
-$p2k16DBport = "5432";
-$p2k16DBname = "p2k16";
-# This user can only look up one account at a time, through wiki_account()
-$p2k16DBuser = "p2k16-wiki";
-$p2k16DBpassword = "{{ mediawiki__p2k16_db_password }}";
-# "require" encrypts the connection. The server refuses unencrypted ones.
-$p2k16DBsslmode = "require";
-# Seconds to wait for the database before the login fails
-$p2k16DBtimeout = "5";
+# p2k16 checks the usernames and passwords
+$p2k16LoginUrl = "https://p2k16.bitraf.no/service/authz/log-in";
 
 # Replaces all the default providers, so that p2k16 is the only way to log in.
 $wgAuthManagerAutoConfig['primaryauth'] = [
 	P2k12PrimaryAuthenticationProvider::class => [
 		'class' => P2k12PrimaryAuthenticationProvider::class,
-		'services' => [ 'UserOptionsManager' ],
-		'args' => [ [
-			'connection' => "host=$p2k16DBserver port=$p2k16DBport dbname=$p2k16DBname"
-				. " user=$p2k16DBuser password=$p2k16DBpassword"
-				. " sslmode=$p2k16DBsslmode connect_timeout=$p2k16DBtimeout",
-		] ],
+		'services' => [ 'HttpRequestFactory', 'UserOptionsManager' ],
+		'args' => [ $p2k16LoginUrl ],
 		'sort' => 0,
 	],
 ];
