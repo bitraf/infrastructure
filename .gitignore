@@ -26,3 +26,5 @@ tmp
 tmp.*
 
 doc/resources/_gen
+
+/collections/

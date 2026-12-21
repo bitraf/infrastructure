@@ -21,10 +21,9 @@ terminal:
 Python requirements
 -------------------
 
-Install dependencies in a Python 3 environment:
-
-    virtualenv env
-    env/bin/pip install -r requirements.txt
+Ansible and other python related tools are automatically installed when
+executed via wrapper shell scripts under `bin/` (which is already in
+`$PATH`).
 
 ansible-vault settings
 ----------------------
