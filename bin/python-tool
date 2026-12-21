@@ -1,0 +1,21 @@
+#!/bin/bash
+
+set -euo pipefail
+
+basedir="${0%/*}/.."
+self="${0##*/}"
+
+if [[ ! -d $basedir/env ]]
+then
+    virtualenv "$basedir/env"
+fi
+
+if [[ ! -e $basedir/env/.cookie || $basedir/requirements.txt -nt $basedir/env/.cookie ]]
+then
+    "$basedir/env/bin/pip" install -r "$basedir/requirements.txt"
+    touch "$basedir/env/.cookie"
+fi
+
+[[ $self == "python-tool" ]] && exit 0
+
+exec "$basedir/env/bin/$self" "${@}"
